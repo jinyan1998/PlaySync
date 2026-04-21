@@ -1,4 +1,4 @@
 node_modules/
 chrome-extension/dist/
 sync-server/dist/
-*.js.下载
+*.js.download

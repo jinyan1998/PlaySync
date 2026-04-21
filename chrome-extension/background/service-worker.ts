@@ -7,9 +7,11 @@ let syncInterval: ReturnType<typeof setInterval> | null = null;
 let isConnected = false;
 let peerCount = 0;
 let connectedTabId: number | null = null;
+let currentServerUrl: string | null = null;
 
 const SYNC_INTERVAL_MS = 10000;
 const SYNC_THRESHOLD_SEC = 1;
+const CONNECT_TIMEOUT_MS = 8000;
 
 const MESSAGE_TYPES = {
   JOIN: 'join',
@@ -27,6 +29,7 @@ type PopupState = {
   connected: boolean;
   roomId: string | null;
   peerCount: number;
+  serverUrl: string | null;
 };
 
 type VideoStateResponse = {
@@ -39,6 +42,15 @@ type MessageSenderLike = {
     id?: number;
   };
 };
+
+type PendingConnect = {
+  socket: WebSocket;
+  timeout: ReturnType<typeof setTimeout>;
+  resolve: () => void;
+  reject: (error: string) => void;
+};
+
+let pendingConnect: PendingConnect | null = null;
 
 function send(message: OutgoingMessage) {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -104,11 +116,48 @@ function resetConnectionState() {
   connectedTabId = null;
 }
 
+function resolvePendingConnect(socket: WebSocket) {
+  if (!pendingConnect || pendingConnect.socket !== socket) {
+    return;
+  }
+
+  clearTimeout(pendingConnect.timeout);
+  const { resolve } = pendingConnect;
+  pendingConnect = null;
+  resolve();
+}
+
+function rejectPendingConnect(socket: WebSocket, error: string) {
+  if (!pendingConnect || pendingConnect.socket !== socket) {
+    return;
+  }
+
+  clearTimeout(pendingConnect.timeout);
+  const { reject } = pendingConnect;
+  pendingConnect = null;
+  reject(error);
+}
+
+function rejectAnyPendingConnect(error: string) {
+  if (!pendingConnect) {
+    return;
+  }
+
+  clearTimeout(pendingConnect.timeout);
+  const { reject } = pendingConnect;
+  pendingConnect = null;
+  reject(error);
+}
+
 function isControlledTab(sender: MessageSenderLike): boolean {
   return sender.tab?.id != null && sender.tab.id === connectedTabId;
 }
 
-function handleMessage(event: MessageEvent) {
+function handleMessage(socket: WebSocket, event: MessageEvent) {
+  if (socket !== ws) {
+    return;
+  }
+
   let msg: SyncMessage;
 
   try {
@@ -123,18 +172,20 @@ function handleMessage(event: MessageEvent) {
     case MESSAGE_TYPES.JOINED:
       isConnected = true;
       peerCount = msg.peerCount;
-      notifyPopup({ connected: true, roomId, peerCount });
+      startSyncTimer();
+      notifyPopup({ connected: true, roomId, peerCount, serverUrl: currentServerUrl });
+      resolvePendingConnect(socket);
       break;
 
     case MESSAGE_TYPES.PEER_JOINED:
       peerCount = msg.peerCount;
-      notifyPopup({ connected: true, roomId, peerCount });
+      notifyPopup({ connected: true, roomId, peerCount, serverUrl: currentServerUrl });
       send({ type: MESSAGE_TYPES.SYNC_REQUEST });
       break;
 
     case MESSAGE_TYPES.PEER_LEFT:
       peerCount = msg.peerCount;
-      notifyPopup({ connected: true, roomId, peerCount });
+      notifyPopup({ connected: true, roomId, peerCount, serverUrl: currentServerUrl });
       break;
 
     case MESSAGE_TYPES.PLAY:
@@ -177,7 +228,7 @@ function handleMessage(event: MessageEvent) {
   }
 }
 
-function connect(serverUrl: string, room: string, client: string, tabId: number) {
+function connect(serverUrl: string, room: string, client: string, tabId: number): Promise<void> {
   if (ws) {
     ws.onopen = null;
     ws.onmessage = null;
@@ -188,40 +239,58 @@ function connect(serverUrl: string, room: string, client: string, tabId: number)
   }
 
   stopSyncTimer();
+  rejectAnyPendingConnect('Connection was replaced by a new request.');
   resetConnectionState();
 
   clientId = client;
   roomId = room;
   connectedTabId = tabId;
+  currentServerUrl = serverUrl;
 
   const socket = new WebSocket(serverUrl);
   ws = socket;
 
-  socket.onopen = () => {
-    send({ type: MESSAGE_TYPES.JOIN, roomId: room, clientId: client });
-    startSyncTimer();
-  };
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      rejectPendingConnect(socket, 'Connection timed out.');
+      socket.close();
+    }, CONNECT_TIMEOUT_MS);
 
-  socket.onmessage = handleMessage;
+    pendingConnect = { socket, timeout, resolve, reject };
 
-  socket.onclose = () => {
-    if (ws !== socket) {
-      return;
-    }
+    socket.onopen = () => {
+      if (socket.readyState !== WebSocket.OPEN) {
+        return;
+      }
 
-    stopSyncTimer();
-    ws = null;
-    resetConnectionState();
-    notifyPopup({ connected: false, roomId: null, peerCount: 0 });
-  };
+      socket.send(JSON.stringify({ type: MESSAGE_TYPES.JOIN, roomId: room, clientId: client }));
+    };
 
-  socket.onerror = () => {
-    socket.close();
-  };
+    socket.onmessage = (event) => handleMessage(socket, event);
+
+    socket.onclose = () => {
+      if (ws !== socket) {
+        return;
+      }
+
+      stopSyncTimer();
+      ws = null;
+      resetConnectionState();
+      notifyPopup({ connected: false, roomId: null, peerCount: 0, serverUrl: currentServerUrl });
+      rejectPendingConnect(socket, 'Unable to connect to server.');
+      currentServerUrl = null;
+    };
+
+    socket.onerror = () => {
+      rejectPendingConnect(socket, 'Unable to reach server.');
+      socket.close();
+    };
+  });
 }
 
 function disconnect() {
   stopSyncTimer();
+  rejectAnyPendingConnect('Connection was cancelled.');
 
   if (ws) {
     ws.onopen = null;
@@ -233,6 +302,8 @@ function disconnect() {
   }
 
   resetConnectionState();
+  currentServerUrl = null;
+  notifyPopup({ connected: false, roomId: null, peerCount: 0, serverUrl: null });
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -245,8 +316,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         break;
       }
 
-      connect(serverUrl, room, client, tabId);
-      sendResponse({ success: true });
+      try {
+        connect(serverUrl, room, client, tabId)
+          .then(() => {
+            sendResponse({ success: true });
+          })
+          .catch((error: unknown) => {
+            const text = error instanceof Error ? error.message : String(error);
+            sendResponse({ success: false, error: text || 'Failed to connect.' });
+          });
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error);
+        sendResponse({ success: false, error: text || 'Failed to connect.' });
+      }
       break;
     }
 
@@ -285,6 +367,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         roomId,
         clientId,
         peerCount,
+        serverUrl: currentServerUrl,
       });
       break;
   }

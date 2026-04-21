@@ -21,6 +21,15 @@ type ConnectResponse = {
   error?: string;
 };
 
+type StatusResponse = {
+  connected: boolean;
+  roomId: string | null;
+  peerCount: number;
+  serverUrl?: string | null;
+};
+
+const SERVER_INPUT_STORAGE_KEY = 'syncplay.server_input';
+
 function updateStatus(connected: boolean, currentRoomId: string | null, peerCount: number) {
   if (connected) {
     statusDiv.className = 'status connected';
@@ -41,6 +50,46 @@ function updateStatus(connected: boolean, currentRoomId: string | null, peerCoun
   joinBtn.style.display = 'block';
   disconnectBtn.style.display = 'none';
   peerInfo.textContent = '';
+}
+
+function formatServerUrlForInput(serverUrl: string): string {
+  const trimmed = serverUrl.trim();
+  if (!trimmed) {
+    return '';
+  }
+
+  try {
+    const parsed = new URL(
+      trimmed.startsWith('ws://') || trimmed.startsWith('wss://') ? trimmed : `ws://${trimmed}`
+    );
+    const suffix =
+      parsed.pathname !== '/' || parsed.search || parsed.hash
+        ? `${parsed.pathname}${parsed.search}${parsed.hash}`
+        : '';
+    return `${parsed.host}${suffix}`;
+  } catch {
+    return trimmed
+      .replace(/^wss?:\/\//, '')
+      .replace(/\/$/, '');
+  }
+}
+
+function saveServerInput(value: string) {
+  const normalized = formatServerUrlForInput(value);
+  if (!normalized) {
+    return;
+  }
+
+  localStorage.setItem(SERVER_INPUT_STORAGE_KEY, normalized);
+}
+
+function loadServerInput(): string | null {
+  const saved = localStorage.getItem(SERVER_INPUT_STORAGE_KEY);
+  if (!saved) {
+    return null;
+  }
+
+  return formatServerUrlForInput(saved);
 }
 
 function buildWsUrl(serverUrl: string): string {
@@ -64,6 +113,9 @@ function buildWsUrl(serverUrl: string): string {
 
 function connectToRoom(roomId: string) {
   const serverUrl = buildWsUrl(serverInput.value);
+  const displayServerUrl = formatServerUrlForInput(serverInput.value || serverUrl);
+  serverInput.value = displayServerUrl;
+  saveServerInput(displayServerUrl);
 
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const tabId = tabs[0]?.id;
@@ -73,11 +125,14 @@ function connectToRoom(roomId: string) {
       return;
     }
 
+    statusDiv.className = 'status disconnected';
+    statusDiv.textContent = `Connecting - Room: ${roomId}`;
+    peerInfo.textContent = '';
+
     chrome.runtime.sendMessage(
       { type: 'connect', serverUrl, roomId, clientId: currentClientId, tabId },
       (response: ConnectResponse) => {
         if (response?.success) {
-          updateStatus(true, roomId, 1);
           return;
         }
 
@@ -111,23 +166,40 @@ disconnectBtn.addEventListener('click', () => {
   });
 });
 
+serverInput.addEventListener('input', () => {
+  saveServerInput(serverInput.value);
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'connection-status') {
     updateStatus(message.connected, message.roomId, message.peerCount);
+    if (message.serverUrl) {
+      const displayServerUrl = formatServerUrlForInput(message.serverUrl);
+      serverInput.value = displayServerUrl;
+      saveServerInput(displayServerUrl);
+    }
     sendResponse({ received: true });
   }
   return true;
 });
 
-chrome.runtime.sendMessage({ type: 'get-status' }, (response) => {
+chrome.runtime.sendMessage({ type: 'get-status' }, (response: StatusResponse) => {
   if (response) {
     updateStatus(response.connected, response.roomId, response.peerCount ?? 0);
     if (response.roomId) {
       roomInput.value = response.roomId;
     }
+    if (response.serverUrl) {
+      const displayServerUrl = formatServerUrlForInput(response.serverUrl);
+      serverInput.value = displayServerUrl;
+      saveServerInput(displayServerUrl);
+    }
   }
 });
 
-if (!serverInput.value) {
+const savedServerInput = loadServerInput();
+if (savedServerInput) {
+  serverInput.value = savedServerInput;
+} else if (!serverInput.value) {
   serverInput.value = '127.0.0.1:8765';
 }

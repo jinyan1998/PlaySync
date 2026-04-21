@@ -5,9 +5,23 @@ const PORT = 8765;
 interface RoomClient {
   ws: WebSocket;
   clientId: string;
+  roomId: string | null;
 }
 
 const rooms = new Map<string, Set<RoomClient>>();
+
+function getClientRoomId(client: RoomClient): string | null {
+  if (!client.roomId) {
+    return null;
+  }
+
+  const clients = rooms.get(client.roomId);
+  if (!clients || !clients.has(client)) {
+    return null;
+  }
+
+  return client.roomId;
+}
 
 function broadcast(roomId: string, message: object, excludeClientId?: string) {
   const clients = rooms.get(roomId);
@@ -42,7 +56,20 @@ function handleMessage(ws: WebSocket, data: string, client: RoomClient) {
     case 'join': {
       const roomId = msg.roomId as string;
       const clientId = msg.clientId as string;
+      const previousRoomId = getClientRoomId(client);
       client.clientId = clientId;
+      client.roomId = roomId;
+
+      if (previousRoomId && previousRoomId !== roomId) {
+        const previousClients = rooms.get(previousRoomId);
+        if (previousClients) {
+          previousClients.delete(client);
+          broadcast(previousRoomId, { type: 'peer-left', clientId, peerCount: previousClients.size });
+          if (previousClients.size === 0) {
+            rooms.delete(previousRoomId);
+          }
+        }
+      }
 
       if (!rooms.has(roomId)) {
         rooms.set(roomId, new Set());
@@ -64,44 +91,44 @@ function handleMessage(ws: WebSocket, data: string, client: RoomClient) {
     }
 
     case 'play': {
-      const room = Array.from(rooms.entries()).find(([, cs]) => cs.has(client));
-      if (room) {
-        broadcast(room[0], { type: 'play', currentTime: msg.currentTime, from: client.clientId }, client.clientId);
+      const currentRoomId = getClientRoomId(client);
+      if (currentRoomId) {
+        broadcast(currentRoomId, { type: 'play', currentTime: msg.currentTime, from: client.clientId }, client.clientId);
       }
       break;
     }
 
     case 'pause': {
-      const room = Array.from(rooms.entries()).find(([, cs]) => cs.has(client));
-      if (room) {
-        broadcast(room[0], { type: 'pause', from: client.clientId }, client.clientId);
+      const currentRoomId = getClientRoomId(client);
+      if (currentRoomId) {
+        broadcast(currentRoomId, { type: 'pause', from: client.clientId }, client.clientId);
       }
       break;
     }
 
     case 'seek': {
-      const room = Array.from(rooms.entries()).find(([, cs]) => cs.has(client));
-      if (room) {
-        broadcast(room[0], { type: 'seek', currentTime: msg.currentTime, from: client.clientId }, client.clientId);
+      const currentRoomId = getClientRoomId(client);
+      if (currentRoomId) {
+        broadcast(currentRoomId, { type: 'seek', currentTime: msg.currentTime, from: client.clientId }, client.clientId);
       }
       break;
     }
 
     case 'sync-request': {
       // Forward sync-request to other peers (who will respond with their status)
-      const room = Array.from(rooms.entries()).find(([, cs]) => cs.has(client));
-      if (room) {
-        console.log(`[SERVER] Forwarding sync-request from ${client.clientId} to peers in room ${room[0]}`);
-        broadcast(room[0], { type: 'sync-request', from: client.clientId }, client.clientId);
+      const currentRoomId = getClientRoomId(client);
+      if (currentRoomId) {
+        console.log(`[SERVER] Forwarding sync-request from ${client.clientId} to peers in room ${currentRoomId}`);
+        broadcast(currentRoomId, { type: 'sync-request', from: client.clientId }, client.clientId);
       }
       break;
     }
 
     case 'sync-response': {
-      const room = Array.from(rooms.entries()).find(([, cs]) => cs.has(client));
-      if (room) {
+      const currentRoomId = getClientRoomId(client);
+      if (currentRoomId) {
         console.log(`[SERVER] Forwarding sync-response from ${client.clientId}: time=${msg.currentTime}, playing=${msg.playing}`);
-        broadcast(room[0], {
+        broadcast(currentRoomId, {
           type: 'sync-response',
           currentTime: msg.currentTime,
           playing: msg.playing,
@@ -114,22 +141,29 @@ function handleMessage(ws: WebSocket, data: string, client: RoomClient) {
 }
 
 function removeClient(client: RoomClient) {
-  for (const [roomId, clients] of rooms.entries()) {
-    if (clients.has(client)) {
-      clients.delete(client);
-      broadcast(roomId, { type: 'peer-left', clientId: client.clientId, peerCount: clients.size });
-      if (clients.size === 0) {
-        rooms.delete(roomId);
-      }
-      break;
-    }
+  const currentRoomId = getClientRoomId(client);
+  if (!currentRoomId) {
+    return;
+  }
+
+  const clients = rooms.get(currentRoomId);
+  if (!clients) {
+    client.roomId = null;
+    return;
+  }
+
+  clients.delete(client);
+  client.roomId = null;
+  broadcast(currentRoomId, { type: 'peer-left', clientId: client.clientId, peerCount: clients.size });
+  if (clients.size === 0) {
+    rooms.delete(currentRoomId);
   }
 }
 
 const wss = new WebSocketServer({ port: PORT });
 
 wss.on('connection', (ws) => {
-  const client: RoomClient = { ws, clientId: '' };
+  const client: RoomClient = { ws, clientId: '', roomId: null };
 
   ws.on('message', (data) => handleMessage(ws, data.toString(), client));
 
