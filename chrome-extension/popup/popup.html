@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { width: 320px; padding: 16px; font-family: system-ui, sans-serif; background: #1a1e23; color: #fff; }
+    h1 { font-size: 16px; margin-bottom: 16px; color: #fff; }
+    .field { margin-bottom: 12px; }
+    label { display: block; font-size: 12px; color: #999; margin-bottom: 4px; }
+    input { width: 100%; padding: 8px 12px; border: 1px solid #333; border-radius: 6px; background: #252a31; color: #fff; font-size: 14px; }
+    input:focus { outline: none; border-color: #3374db; }
+    .btn { width: 100%; padding: 10px; border: none; border-radius: 6px; font-size: 14px; cursor: pointer; margin-bottom: 8px; }
+    .btn-primary { background: #3374db; color: #fff; }
+    .btn-primary:hover { background: #2860c7; }
+    .btn-primary:disabled { background: #444; cursor: not-allowed; }
+    .btn-secondary { background: #333; color: #fff; }
+    .btn-secondary:hover { background: #444; }
+    .status { padding: 10px; border-radius: 6px; font-size: 13px; margin-bottom: 12px; text-align: center; }
+    .status.connected { background: #1a3d1a; color: #6fdc6f; }
+    .status.disconnected { background: #3d1a1a; color: #dc6f6f; }
+    .info { font-size: 12px; color: #888; margin-top: 12px; line-height: 1.5; }
+    .room-actions { display: flex; gap: 8px; }
+    .room-actions .btn { flex: 1; margin-bottom: 0; }
+    .peer-info { font-size: 12px; color: #aaa; margin-top: 8px; text-align: center; }
+  </style>
+</head>
+<body>
+  <h1>PlaySync</h1>
+
+  <div id="status" class="status disconnected">Disconnected</div>
+
+  <div class="field">
+    <label>Server Address</label>
+    <input type="text" id="serverUrl" placeholder="192.168.1.100:8765" />
+  </div>
+
+  <div class="field">
+    <label>Room ID</label>
+    <input type="text" id="roomId" placeholder="Enter Room ID to join" />
+  </div>
+
+  <div class="room-actions">
+    <button id="createBtn" class="btn btn-primary">Create Room</button>
+    <button id="joinBtn" class="btn btn-primary">Join Room</button>
+  </div>
+
+  <button id="disconnectBtn" class="btn btn-secondary" style="display:none;">Disconnect</button>
+
+  <div id="peerInfo" class="peer-info"></div>
+
+  <div class="info">
+    How to use:<br/>
+    1. Start sync-server on one computer<br/>
+    2. One person creates a room, shares Room ID<br/>
+    3. The other joins with the Room ID<br/>
+    4. Open any video page to sync playback
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "播放同步",
+  "version": "1.0.0",
+  "description": "局域网视频播放同步Chrome扩展",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "dist/background/service-worker.js"
+  },
+  "action": {
+    "default_popup": "dist/popup/popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["dist/content/content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "dist/icons/icon16.png",
+    "48": "dist/icons/icon48.png",
+    "128": "dist/icons/icon128.png"
+  }
+}

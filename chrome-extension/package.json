@@ -1,0 +1,11 @@
+{
+  "name": "syncplay-extension",
+  "version": "1.0.0",
+  "description": "Chrome extension for video playback synchronization",
+  "scripts": {
+    "build": "node build.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}
